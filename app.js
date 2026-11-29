@@ -32,6 +32,8 @@
     searchName: '',
     sortBy: 'timestamp',
     sortDir: 'desc',
+    chartMode: 'month', // 'month' | 'member'
+    chartInstance: null,
     isLoading: false
   };
 
@@ -63,6 +65,13 @@
     cardTotalTransaksiSub: document.getElementById('cardTotalTransaksiSub'),
     cardTotalAnggota: document.getElementById('cardTotalAnggota'),
     cardTotalAnggotaSub: document.getElementById('cardTotalAnggotaSub'),
+
+    chartSubtitle: document.getElementById('chartSubtitle'),
+    chartLoading: document.getElementById('chartLoading'),
+    chartWrapper: document.getElementById('chartWrapper'),
+    chartEmpty: document.getElementById('chartEmpty'),
+    kasBarChart: document.getElementById('kasBarChart'),
+    chartModeBtns: document.querySelectorAll('.chart-mode-btn'),
 
     matrixSubtitle: document.getElementById('matrixSubtitle'),
     matrixLoading: document.getElementById('matrixLoading'),
@@ -246,10 +255,13 @@
       el.refreshIcon.classList.toggle('animate-spin', loading);
     }
 
+    el.chartLoading.classList.toggle('hidden', !loading);
     el.matrixLoading.classList.toggle('hidden', !loading);
     el.historyLoading.classList.toggle('hidden', !loading);
 
     if (loading) {
+      el.chartWrapper.classList.add('hidden');
+      el.chartEmpty.classList.add('hidden');
       el.matrixTableContainer.classList.add('hidden');
       el.matrixEmpty.classList.add('hidden');
       el.historyTableContainer.classList.add('hidden');
@@ -414,9 +426,155 @@
     el.btnResetPeriod.classList.toggle('hidden', !isModified);
 
     renderSummaryCards();
+    renderBarChart();
     renderMatrixTable();
     renderHistoryTable();
     updateSortIndicators();
+  }
+
+  function renderBarChart() {
+    if (state.isLoading || typeof window.Chart === 'undefined' || !el.kasBarChart) return;
+
+    const yearText =
+      state.selectedYear === 'Semua' ? 'Semua Tahun' : `Tahun ${state.selectedYear}`;
+
+    let labels = [];
+    let values = [];
+    let counts = [];
+    let barColors = [];
+    let datasetLabel = 'Total Kas Terkumpul';
+
+    if (state.chartMode === 'member') {
+      const periodRecords = getPeriodFilteredRecords();
+      const memberMap = new Map();
+
+      for (const rec of periodRecords) {
+        const entry = memberMap.get(rec.namaKey) || { name: rec.nama, total: 0, count: 0 };
+        entry.total += rec.nominal;
+        entry.count += 1;
+        memberMap.set(rec.namaKey, entry);
+      }
+
+      const sorted = Array.from(memberMap.values()).sort((a, b) => b.total - a.total);
+      labels = sorted.map((m) => m.name);
+      values = sorted.map((m) => m.total);
+      counts = sorted.map((m) => m.count);
+      barColors = sorted.map(() => 'rgba(13, 148, 136, 0.88)');
+      datasetLabel = 'Total Setoran Anggota';
+
+      const monthText =
+        state.selectedMonth === 'Semua' ? 'Semua Bulan' : `Bulan ${state.selectedMonth}`;
+      el.chartSubtitle.textContent = `Perbandingan setoran per anggota • ${yearText} (${monthText})`;
+    } else {
+      const yearRecords = getYearFilteredRecords();
+      const monthMap = new Map();
+
+      for (const rec of yearRecords) {
+        if (!rec.bulan) continue;
+        const entry = monthMap.get(rec.bulan) || { total: 0, count: 0 };
+        entry.total += rec.nominal;
+        entry.count += 1;
+        monthMap.set(rec.bulan, entry);
+      }
+
+      const sortedMonths = Array.from(monthMap.keys()).sort(
+        (a, b) => getMonthIndex(a) - getMonthIndex(b) || a.localeCompare(b)
+      );
+
+      labels = sortedMonths;
+      values = sortedMonths.map((m) => monthMap.get(m).total);
+      counts = sortedMonths.map((m) => monthMap.get(m).count);
+      barColors = sortedMonths.map((m) =>
+        state.selectedMonth === 'Semua' || state.selectedMonth === m
+          ? 'rgba(16, 185, 129, 0.88)'
+          : 'rgba(16, 185, 129, 0.28)'
+      );
+      el.chartSubtitle.textContent = `Total kas terkumpul per bulan • ${yearText}`;
+    }
+
+    if (labels.length === 0) {
+      el.chartWrapper.classList.add('hidden');
+      el.chartEmpty.classList.remove('hidden');
+      if (state.chartInstance) {
+        state.chartInstance.destroy();
+        state.chartInstance = null;
+      }
+      return;
+    }
+
+    el.chartEmpty.classList.add('hidden');
+    el.chartWrapper.classList.remove('hidden');
+
+    if (state.chartInstance) {
+      state.chartInstance.data.labels = labels;
+      state.chartInstance.data.datasets[0].label = datasetLabel;
+      state.chartInstance.data.datasets[0].data = values;
+      state.chartInstance.data.datasets[0].backgroundColor = barColors;
+      state.chartInstance.data.datasets[0].txCounts = counts;
+      state.chartInstance.update();
+      return;
+    }
+
+    const ctx = el.kasBarChart.getContext('2d');
+    state.chartInstance = new window.Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: datasetLabel,
+            data: values,
+            backgroundColor: barColors,
+            borderRadius: 8,
+            maxBarThickness: 48,
+            txCounts: counts
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: '#0f172a',
+            titleFont: { family: 'Plus Jakarta Sans', size: 12, weight: 'bold' },
+            bodyFont: { family: 'Plus Jakarta Sans', size: 12 },
+            padding: 10,
+            cornerRadius: 8,
+            callbacks: {
+              label(context) {
+                const txCount = context.dataset.txCounts?.[context.dataIndex] ?? 0;
+                return ` ${formatRupiah(context.parsed.y)} (${txCount} transaksi)`;
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: {
+              color: '#475569',
+              font: { family: 'Plus Jakarta Sans', size: 11, weight: '600' }
+            }
+          },
+          y: {
+            beginAtZero: true,
+            border: { display: false },
+            grid: { color: '#f1f5f9' },
+            ticks: {
+              color: '#64748b',
+              font: { family: 'Plus Jakarta Sans', size: 11 },
+              callback(value) {
+                if (value >= 1000000) return `Rp ${(value / 1000000).toFixed(1).replace('.0', '')} Jt`;
+                if (value >= 1000) return `Rp ${Math.round(value / 1000)} Rb`;
+                return `Rp ${value}`;
+              }
+            }
+          }
+        }
+      }
+    });
   }
 
   function renderSummaryCards() {
@@ -704,15 +862,18 @@
     }
     el.printFilterSummary.textContent = parts.join(' • ');
 
+    if (state.chartInstance) {
+      state.chartInstance.resize();
+    }
     window.print();
   }
 
   function applyConfigIdentity() {
-    const title = CONFIG.namaKas || 'Laporan Uang Kas Anggota';
+    const title = CONFIG.namaKas || 'Laporan Uang Kas Planner';
     const subtitle = CONFIG.subJudul || 'Monitoring Pembayaran Iuran Bulanan • Real-Time Google Sheet';
     const treasurer = CONFIG.bendahara || 'Bendahara Kas';
 
-    document.title = `${title} — Dashboard`;
+    document.title = title;
     el.headerTitle.textContent = title;
     el.headerSubtitle.textContent = subtitle;
     el.printTitle.textContent = title;
@@ -763,6 +924,19 @@
     el.btnRetry.addEventListener('click', fetchLiveData);
     el.btnPrint.addEventListener('click', handlePrint);
     el.btnPrintSecondary.addEventListener('click', handlePrint);
+
+    el.chartModeBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.chartMode = btn.dataset.chartMode === 'member' ? 'member' : 'month';
+        el.chartModeBtns.forEach((b) => {
+          const active = b.dataset.chartMode === state.chartMode;
+          b.className = active
+            ? 'chart-mode-btn rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 shadow-sm transition'
+            : 'chart-mode-btn rounded-md px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:text-slate-900';
+        });
+        renderBarChart();
+      });
+    });
   }
 
   function init() {

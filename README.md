@@ -1,4 +1,4 @@
-# Dashboard Laporan Uang Kas
+# Laporan Uang Kas Planner
 
 Aplikasi web *single-page dashboard* untuk memantau pembayaran uang kas anggota secara *real-time* dari Google Sheet (Google Apps Script API), dibangun menggunakan **HTML**, **Tailwind CSS (CDN)**, dan **Vanilla JavaScript**.
 

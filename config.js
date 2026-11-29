@@ -6,7 +6,7 @@
 
 window.KAS_CONFIG = {
   // Identitas laporan (ditampilkan pada header halaman & cetakan PDF)
-  namaKas: "Laporan Uang Kas Anggota",
+  namaKas: "Laporan Uang Kas Planner",
   subJudul: "Monitoring Pembayaran Iuran Bulanan • Real-Time Google Sheet",
   bendahara: "Bendahara Kas",
 
