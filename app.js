@@ -27,7 +27,7 @@
 
   const state = {
     records: [],
-    selectedYear: String(CONFIG.defaultTahun || '2026'),
+    selectedYear: String(CONFIG.DEFAULT_YEAR || CONFIG.defaultTahun || '2027'),
     selectedMonth: 'Semua',
     searchName: '',
     sortBy: 'timestamp',
@@ -59,12 +59,12 @@
     monthFilter: document.getElementById('monthFilter'),
     btnResetPeriod: document.getElementById('btnResetPeriod'),
 
-    cardTotalKas: document.getElementById('cardTotalKas'),
-    cardTotalKasSub: document.getElementById('cardTotalKasSub'),
-    cardTotalTransaksi: document.getElementById('cardTotalTransaksi'),
-    cardTotalTransaksiSub: document.getElementById('cardTotalTransaksiSub'),
-    cardTotalAnggota: document.getElementById('cardTotalAnggota'),
-    cardTotalAnggotaSub: document.getElementById('cardTotalAnggotaSub'),
+    cardTotalPemasukan: document.getElementById('cardTotalPemasukan'),
+    cardTotalPemasukanSub: document.getElementById('cardTotalPemasukanSub'),
+    cardTotalPengeluaran: document.getElementById('cardTotalPengeluaran'),
+    cardTotalPengeluaranSub: document.getElementById('cardTotalPengeluaranSub'),
+    cardSaldoBersih: document.getElementById('cardSaldoBersih'),
+    cardSaldoBersihSub: document.getElementById('cardSaldoBersihSub'),
 
     chartSubtitle: document.getElementById('chartSubtitle'),
     chartLoading: document.getElementById('chartLoading'),
@@ -80,6 +80,15 @@
     matrixTableBody: document.getElementById('matrixTableBody'),
     matrixTableFoot: document.getElementById('matrixTableFoot'),
     matrixEmpty: document.getElementById('matrixEmpty'),
+
+    expenseResultInfo: document.getElementById('expenseResultInfo'),
+    expenseLoading: document.getElementById('expenseLoading'),
+    expenseTableContainer: document.getElementById('expenseTableContainer'),
+    expenseTableBody: document.getElementById('expenseTableBody'),
+    expenseTableFoot: document.getElementById('expenseTableFoot'),
+    expenseFootCount: document.getElementById('expenseFootCount'),
+    expenseFootTotal: document.getElementById('expenseFootTotal'),
+    expenseEmpty: document.getElementById('expenseEmpty'),
 
     searchNameInput: document.getElementById('searchNameInput'),
     historyResultInfo: document.getElementById('historyResultInfo'),
@@ -152,18 +161,30 @@
     }
     let str = String(raw || '').trim();
     if (!str) return 0;
-    str = str.replace(/rp/gi, '').replace(/\s+/g, '');
 
-    if (/^\-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(str)) {
+    const isNegative = str.startsWith('-') || /^rp\s*-/i.test(str);
+    str = str.replace(/rp/gi, '').replace(/\s+/g, '').replace(/^-+/, '');
+
+    if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(str)) {
       str = str.replace(/\./g, '').replace(',', '.');
-    } else if (/^\-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(str)) {
+    } else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(str)) {
       str = str.replace(/,/g, '');
     } else {
-      str = str.replace(/[^\d.,-]/g, '').replace(/,/g, '.');
+      str = str.replace(/[^\d.,]/g, '').replace(/,/g, '.');
     }
 
     const num = parseFloat(str);
-    return Number.isFinite(num) ? Math.round(num) : 0;
+    if (!Number.isFinite(num)) return 0;
+    const rounded = Math.round(num);
+    return isNegative && rounded > 0 ? -rounded : rounded;
+  }
+
+  function isExpenseRecord(rec) {
+    return rec.nominal < 0 || rec.namaKey === 'pengeluaran';
+  }
+
+  function getExpenseAmount(rec) {
+    return Math.abs(rec.nominal);
   }
 
   function parseTimestamp(raw) {
@@ -211,11 +232,16 @@
       const rawTahun = getPropCI(row, ['tahun', 'year']);
       const rawBulan = getPropCI(row, ['bulan', 'month']);
       const rawNominal = getPropCI(row, ['nominal', 'jumlah', 'amount', 'nilai']);
+      const rawAlasan = getPropCI(row, ['alasan', 'keperluan', 'keterangan', 'catatan', 'note']);
 
-      const nama = String(rawNama || '').trim();
       const tahun = String(rawTahun ?? '').trim();
       const bulan = normalizeMonth(rawBulan);
       const nominal = parseNominal(rawNominal);
+      const alasan = String(rawAlasan ?? '').trim();
+      let nama = String(rawNama || '').trim();
+      if (!nama && nominal < 0 && alasan) {
+        nama = 'Pengeluaran';
+      }
       const tsInfo = parseTimestamp(rawTimestamp);
 
       if (!nama) continue;
@@ -228,7 +254,8 @@
         namaKey: nama.toLowerCase(),
         tahun,
         bulan,
-        nominal
+        nominal,
+        alasan
       });
     }
     return list;
@@ -257,6 +284,7 @@
 
     el.chartLoading.classList.toggle('hidden', !loading);
     el.matrixLoading.classList.toggle('hidden', !loading);
+    el.expenseLoading.classList.toggle('hidden', !loading);
     el.historyLoading.classList.toggle('hidden', !loading);
 
     if (loading) {
@@ -264,18 +292,20 @@
       el.chartEmpty.classList.add('hidden');
       el.matrixTableContainer.classList.add('hidden');
       el.matrixEmpty.classList.add('hidden');
+      el.expenseTableContainer.classList.add('hidden');
+      el.expenseEmpty.classList.add('hidden');
       el.historyTableContainer.classList.add('hidden');
       el.historyEmpty.classList.add('hidden');
     }
   }
 
   async function fetchLiveData() {
-    const apiUrl = (CONFIG.apiUrl || '').trim();
+    const apiUrl = (CONFIG.API_URL || CONFIG.apiUrl || '').trim();
     el.errorBanner.classList.add('hidden');
 
     if (!apiUrl) {
       setStatusBadge('error', 'URL API Kosong');
-      el.errorMessage.textContent = 'Properti apiUrl di file config.js belum diisi.';
+      el.errorMessage.textContent = 'Properti API_URL di file config.js belum diisi.';
       el.errorBanner.classList.remove('hidden');
       setLoadingState(false);
       populateYearFilter();
@@ -308,6 +338,10 @@
       }
 
       const json = JSON.parse(trimmed);
+      if (json && !Array.isArray(json) && json.status === 'error') {
+        throw new Error(json.message || 'API Google Sheet mengembalikan status error');
+      }
+
       const rawArray = extractArrayFromPayload(json);
       state.records = normalizeRecords(rawArray);
 
@@ -343,8 +377,12 @@
     el.lastUpdatedText.textContent = `Terakhir diperbarui: ${formatted} WIB`;
   }
 
+  function getDefaultYear() {
+    return String(CONFIG.DEFAULT_YEAR || CONFIG.defaultTahun || '2027');
+  }
+
   function populateYearFilter() {
-    const defaultYear = String(CONFIG.defaultTahun || '2026');
+    const defaultYear = getDefaultYear();
     const yearSet = new Set([defaultYear]);
 
     for (const rec of state.records) {
@@ -420,7 +458,7 @@
   }
 
   function renderDashboard() {
-    const defaultYear = String(CONFIG.defaultTahun || '2026');
+    const defaultYear = getDefaultYear();
     const isModified =
       state.selectedYear !== defaultYear || state.selectedMonth !== 'Semua';
     el.btnResetPeriod.classList.toggle('hidden', !isModified);
@@ -428,6 +466,7 @@
     renderSummaryCards();
     renderBarChart();
     renderMatrixTable();
+    renderExpenseTable();
     renderHistoryTable();
     updateSortIndicators();
   }
@@ -439,16 +478,15 @@
       state.selectedYear === 'Semua' ? 'Semua Tahun' : `Tahun ${state.selectedYear}`;
 
     let labels = [];
-    let values = [];
-    let counts = [];
-    let barColors = [];
-    let datasetLabel = 'Total Kas Terkumpul';
+    let datasets = [];
 
     if (state.chartMode === 'member') {
-      const periodRecords = getPeriodFilteredRecords();
+      const periodIncomeRecords = getPeriodFilteredRecords().filter(
+        (rec) => !isExpenseRecord(rec)
+      );
       const memberMap = new Map();
 
-      for (const rec of periodRecords) {
+      for (const rec of periodIncomeRecords) {
         const entry = memberMap.get(rec.namaKey) || { name: rec.nama, total: 0, count: 0 };
         entry.total += rec.nominal;
         entry.count += 1;
@@ -457,10 +495,16 @@
 
       const sorted = Array.from(memberMap.values()).sort((a, b) => b.total - a.total);
       labels = sorted.map((m) => m.name);
-      values = sorted.map((m) => m.total);
-      counts = sorted.map((m) => m.count);
-      barColors = sorted.map(() => 'rgba(13, 148, 136, 0.88)');
-      datasetLabel = 'Total Setoran Anggota';
+      datasets = [
+        {
+          label: 'Total Setoran Anggota',
+          data: sorted.map((m) => m.total),
+          backgroundColor: sorted.map(() => 'rgba(13, 148, 136, 0.88)'),
+          borderRadius: 8,
+          maxBarThickness: 48,
+          txCounts: sorted.map((m) => m.count)
+        }
+      ];
 
       const monthText =
         state.selectedMonth === 'Semua' ? 'Semua Bulan' : `Bulan ${state.selectedMonth}`;
@@ -471,9 +515,19 @@
 
       for (const rec of yearRecords) {
         if (!rec.bulan) continue;
-        const entry = monthMap.get(rec.bulan) || { total: 0, count: 0 };
-        entry.total += rec.nominal;
-        entry.count += 1;
+        const entry = monthMap.get(rec.bulan) || {
+          income: 0,
+          incomeCount: 0,
+          expense: 0,
+          expenseCount: 0
+        };
+        if (isExpenseRecord(rec)) {
+          entry.expense += getExpenseAmount(rec);
+          entry.expenseCount += 1;
+        } else {
+          entry.income += rec.nominal;
+          entry.incomeCount += 1;
+        }
         monthMap.set(rec.bulan, entry);
       }
 
@@ -482,14 +536,33 @@
       );
 
       labels = sortedMonths;
-      values = sortedMonths.map((m) => monthMap.get(m).total);
-      counts = sortedMonths.map((m) => monthMap.get(m).count);
-      barColors = sortedMonths.map((m) =>
-        state.selectedMonth === 'Semua' || state.selectedMonth === m
-          ? 'rgba(16, 185, 129, 0.88)'
-          : 'rgba(16, 185, 129, 0.28)'
-      );
-      el.chartSubtitle.textContent = `Total kas terkumpul per bulan • ${yearText}`;
+      datasets = [
+        {
+          label: 'Pemasukan',
+          data: sortedMonths.map((m) => monthMap.get(m).income),
+          backgroundColor: sortedMonths.map((m) =>
+            state.selectedMonth === 'Semua' || state.selectedMonth === m
+              ? 'rgba(16, 185, 129, 0.88)'
+              : 'rgba(16, 185, 129, 0.28)'
+          ),
+          borderRadius: 6,
+          maxBarThickness: 38,
+          txCounts: sortedMonths.map((m) => monthMap.get(m).incomeCount)
+        },
+        {
+          label: 'Pengeluaran',
+          data: sortedMonths.map((m) => monthMap.get(m).expense),
+          backgroundColor: sortedMonths.map((m) =>
+            state.selectedMonth === 'Semua' || state.selectedMonth === m
+              ? 'rgba(244, 63, 94, 0.85)'
+              : 'rgba(244, 63, 94, 0.25)'
+          ),
+          borderRadius: 6,
+          maxBarThickness: 38,
+          txCounts: sortedMonths.map((m) => monthMap.get(m).expenseCount)
+        }
+      ];
+      el.chartSubtitle.textContent = `Perbandingan pemasukan vs pengeluaran per bulan • ${yearText}`;
     }
 
     if (labels.length === 0) {
@@ -507,10 +580,8 @@
 
     if (state.chartInstance) {
       state.chartInstance.data.labels = labels;
-      state.chartInstance.data.datasets[0].label = datasetLabel;
-      state.chartInstance.data.datasets[0].data = values;
-      state.chartInstance.data.datasets[0].backgroundColor = barColors;
-      state.chartInstance.data.datasets[0].txCounts = counts;
+      state.chartInstance.data.datasets = datasets;
+      state.chartInstance.options.plugins.legend.display = state.chartMode === 'month';
       state.chartInstance.update();
       return;
     }
@@ -520,22 +591,27 @@
       type: 'bar',
       data: {
         labels,
-        datasets: [
-          {
-            label: datasetLabel,
-            data: values,
-            backgroundColor: barColors,
-            borderRadius: 8,
-            maxBarThickness: 48,
-            txCounts: counts
-          }
-        ]
+        datasets
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        interaction: {
+          mode: 'index',
+          intersect: false
+        },
         plugins: {
-          legend: { display: false },
+          legend: {
+            display: state.chartMode === 'month',
+            position: 'top',
+            align: 'end',
+            labels: {
+              usePointStyle: true,
+              boxWidth: 8,
+              font: { family: 'Plus Jakarta Sans', size: 11, weight: '600' },
+              color: '#475569'
+            }
+          },
           tooltip: {
             backgroundColor: '#0f172a',
             titleFont: { family: 'Plus Jakarta Sans', size: 12, weight: 'bold' },
@@ -545,7 +621,7 @@
             callbacks: {
               label(context) {
                 const txCount = context.dataset.txCounts?.[context.dataIndex] ?? 0;
-                return ` ${formatRupiah(context.parsed.y)} (${txCount} transaksi)`;
+                return ` ${context.dataset.label}: ${formatRupiah(context.parsed.y)} (${txCount} transaksi)`;
               }
             }
           }
@@ -580,39 +656,55 @@
   function renderSummaryCards() {
     const periodRecords = getPeriodFilteredRecords();
 
-    let totalKas = 0;
+    let totalPemasukan = 0;
+    let incomeCount = 0;
+    let totalPengeluaran = 0;
+    let expenseCount = 0;
     const uniqueMembers = new Set();
 
     for (const rec of periodRecords) {
-      totalKas += rec.nominal;
-      uniqueMembers.add(rec.namaKey);
+      if (isExpenseRecord(rec)) {
+        totalPengeluaran += getExpenseAmount(rec);
+        expenseCount += 1;
+      } else {
+        totalPemasukan += rec.nominal;
+        incomeCount += 1;
+        uniqueMembers.add(rec.namaKey);
+      }
     }
 
+    const saldoBersih = totalPemasukan - totalPengeluaran;
     const periodLabel =
       state.selectedYear === 'Semua' ? 'Semua Tahun' : `Tahun ${state.selectedYear}`;
     const monthLabel =
       state.selectedMonth === 'Semua' ? 'Semua Bulan' : `Bulan ${state.selectedMonth}`;
 
-    el.cardTotalKas.textContent = formatRupiah(totalKas);
-    el.cardTotalKasSub.textContent = `Periode ${periodLabel} • ${monthLabel}`;
+    el.cardTotalPemasukan.textContent = formatRupiah(totalPemasukan);
+    el.cardTotalPemasukanSub.textContent = `${incomeCount} setoran • ${uniqueMembers.size} anggota bayar`;
 
-    el.cardTotalTransaksi.textContent = periodRecords.length.toLocaleString('id-ID');
-    el.cardTotalTransaksiSub.textContent = `Setoran tercatat (${monthLabel})`;
+    el.cardTotalPengeluaran.textContent = formatRupiah(totalPengeluaran);
+    el.cardTotalPengeluaranSub.textContent = `${expenseCount} transaksi pengeluaran (${monthLabel})`;
 
-    el.cardTotalAnggota.textContent = `${uniqueMembers.size.toLocaleString('id-ID')} Orang`;
-    el.cardTotalAnggotaSub.textContent = `Anggota unik yang sudah membayar`;
+    el.cardSaldoBersih.textContent =
+      saldoBersih < 0 ? `-${formatRupiah(Math.abs(saldoBersih))}` : formatRupiah(saldoBersih);
+    el.cardSaldoBersih.className = `tabular-nums mt-2 text-2xl font-extrabold tracking-tight sm:text-3xl ${
+      saldoBersih < 0 ? 'text-rose-600' : 'text-slate-900'
+    }`;
+    el.cardSaldoBersihSub.textContent = `Pemasukan − Pengeluaran (${periodLabel} • ${monthLabel})`;
   }
 
   function renderMatrixTable() {
     if (state.isLoading) return;
 
-    const yearRecords = getYearFilteredRecords();
+    // Kecualikan baris pengeluaran dari Matriks Monitoring Iuran Anggota
+    const yearIncomeRecords = getYearFilteredRecords().filter(
+      (rec) => !isExpenseRecord(rec)
+    );
 
-    // Kumpulkan daftar unik nama anggota pada tahun terpilih (agar terlihat siapa yang belum bayar di bulan tertentu)
     const memberDisplayMap = new Map();
     const availableMonthsSet = new Set();
 
-    for (const rec of yearRecords) {
+    for (const rec of yearIncomeRecords) {
       if (!memberDisplayMap.has(rec.namaKey)) {
         memberDisplayMap.set(rec.namaKey, rec.nama);
       }
@@ -650,7 +742,7 @@
 
     // Agregasi pembayaran: key = `${namaKey}__${bulan}` -> { amount, count }
     const cellMap = new Map();
-    for (const rec of yearRecords) {
+    for (const rec of yearIncomeRecords) {
       const key = `${rec.namaKey}__${rec.bulan}`;
       const existing = cellMap.get(key) || { amount: 0, count: 0 };
       existing.amount += rec.nominal;
@@ -763,6 +855,57 @@
     `;
   }
 
+  function renderExpenseTable() {
+    if (state.isLoading) return;
+
+    const expenses = getPeriodFilteredRecords()
+      .filter(isExpenseRecord)
+      .sort((a, b) => b.timestampEpoch - a.timestampEpoch);
+
+    el.expenseResultInfo.textContent = `Menampilkan ${expenses.length} catatan pengeluaran`;
+
+    if (expenses.length === 0) {
+      el.expenseTableContainer.classList.add('hidden');
+      el.expenseTableFoot.classList.add('hidden');
+      el.expenseEmpty.classList.remove('hidden');
+      return;
+    }
+
+    el.expenseEmpty.classList.add('hidden');
+    el.expenseTableContainer.classList.remove('hidden');
+    el.expenseTableFoot.classList.remove('hidden');
+
+    let totalExpense = 0;
+    const rowsHtml = expenses
+      .map((rec, idx) => {
+        const amount = getExpenseAmount(rec);
+        totalExpense += amount;
+        const reasonText = rec.alasan || (rec.namaKey !== 'pengeluaran' ? rec.nama : '-');
+
+        return `
+          <tr class="transition-colors hover:bg-rose-50/40">
+            <td class="px-4 py-3 text-center text-xs font-medium text-slate-400 tabular-nums">${idx + 1}</td>
+            <td class="whitespace-nowrap px-4 py-3 text-xs font-medium text-slate-600 tabular-nums">${escapeHtml(rec.timestampLabel)}</td>
+            <td class="whitespace-nowrap px-4 py-3">
+              <span class="inline-flex items-center rounded-md bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
+                ${escapeHtml(rec.bulan || '-')}
+              </span>
+            </td>
+            <td class="whitespace-nowrap px-4 py-3 text-center text-xs font-medium text-slate-600 tabular-nums">${escapeHtml(rec.tahun || '-')}</td>
+            <td class="px-4 py-3 font-medium text-slate-800">${escapeHtml(reasonText)}</td>
+            <td class="whitespace-nowrap px-4 py-3 text-right font-bold text-rose-600 tabular-nums">
+              - ${escapeHtml(formatRupiah(amount))}
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    el.expenseTableBody.innerHTML = rowsHtml;
+    el.expenseFootCount.textContent = String(expenses.length);
+    el.expenseFootTotal.textContent = `- ${formatRupiah(totalExpense)}`;
+  }
+
   function renderHistoryTable() {
     if (state.isLoading) return;
 
@@ -771,7 +914,7 @@
 
     const filtered = periodRecords.filter((rec) => {
       if (!query) return true;
-      return rec.namaKey.includes(query);
+      return rec.namaKey.includes(query) || rec.alasan.toLowerCase().includes(query);
     });
 
     filtered.sort((a, b) => {
@@ -802,23 +945,38 @@
     el.historyTableContainer.classList.remove('hidden');
     el.historyTableFoot.classList.remove('hidden');
 
-    let totalAmount = 0;
+    let netAmount = 0;
     const rowsHtml = filtered
       .map((rec, idx) => {
-        totalAmount += rec.nominal;
+        const isExpense = isExpenseRecord(rec);
+        const absAmount = Math.abs(rec.nominal);
+        netAmount += isExpense ? -absAmount : absAmount;
+
+        const amountClass = isExpense ? 'text-rose-600' : 'text-emerald-700';
+        const amountText = isExpense
+          ? `- ${formatRupiah(absAmount)}`
+          : formatRupiah(absAmount);
+        const reasonNote =
+          isExpense && rec.alasan
+            ? `<span class="block text-xs font-normal text-slate-500">${escapeHtml(rec.alasan)}</span>`
+            : '';
+
         return `
           <tr class="transition-colors hover:bg-slate-50/90">
             <td class="px-4 py-3 text-center text-xs font-medium text-slate-400 tabular-nums">${idx + 1}</td>
             <td class="whitespace-nowrap px-4 py-3 text-xs font-medium text-slate-600 tabular-nums">${escapeHtml(rec.timestampLabel)}</td>
-            <td class="px-4 py-3 font-semibold text-slate-900">${escapeHtml(rec.nama)}</td>
+            <td class="px-4 py-3 font-semibold text-slate-900">
+              ${escapeHtml(rec.nama)}
+              ${reasonNote}
+            </td>
             <td class="whitespace-nowrap px-4 py-3 text-center text-xs font-medium text-slate-600 tabular-nums">${escapeHtml(rec.tahun || '-')}</td>
             <td class="whitespace-nowrap px-4 py-3">
               <span class="inline-flex items-center rounded-md bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
                 ${escapeHtml(rec.bulan || '-')}
               </span>
             </td>
-            <td class="whitespace-nowrap px-4 py-3 text-right font-bold text-emerald-700 tabular-nums">
-              ${escapeHtml(formatRupiah(rec.nominal))}
+            <td class="whitespace-nowrap px-4 py-3 text-right font-bold tabular-nums ${amountClass}">
+              ${escapeHtml(amountText)}
             </td>
           </tr>
         `;
@@ -827,7 +985,11 @@
 
     el.historyTableBody.innerHTML = rowsHtml;
     el.historyFootCount.textContent = String(filtered.length);
-    el.historyFootTotal.textContent = formatRupiah(totalAmount);
+    el.historyFootTotal.textContent =
+      netAmount < 0 ? `- ${formatRupiah(Math.abs(netAmount))}` : formatRupiah(netAmount);
+    el.historyFootTotal.className = `tabular-nums px-4 py-3 text-right text-sm font-extrabold ${
+      netAmount < 0 ? 'text-rose-600' : 'text-emerald-700'
+    }`;
   }
 
   function updateSortIndicators() {
@@ -894,7 +1056,7 @@
     });
 
     el.btnResetPeriod.addEventListener('click', () => {
-      state.selectedYear = String(CONFIG.defaultTahun || '2026');
+      state.selectedYear = getDefaultYear();
       state.selectedMonth = 'Semua';
       populateYearFilter();
       populateMonthFilter();
